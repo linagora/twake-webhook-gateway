@@ -29,20 +29,30 @@ export function organizationOf(tenant: string): string | null {
   return tenant === B2C ? null : tenant.slice(ORGANIZATION.length)
 }
 
+interface Scope {
+  organizationId: string | null
+  userId?: string
+}
+
 /**
- * Runs `work` in one transaction that sees the rows of one tenant, and of one
- * person when `userId` is given.
+ * Makes the rest of a transaction see the rows of one tenant, and of one
+ * person when `userId` is given. Called again, it moves to another tenant.
  */
+export async function enterTenant(tx: Tx, scope: Scope): Promise<void> {
+  await tx.execute(
+    sql`select set_config('app.tenant', ${tenantOf(scope.organizationId)}, true),
+               set_config('app.user_id', ${scope.userId ?? ''}, true)`
+  )
+}
+
+/** Runs `work` in one transaction that sees the rows of one tenant. */
 export function inTenant<T>(
   db: Db,
-  scope: { organizationId: string | null; userId?: string },
+  scope: Scope,
   work: (tx: Tx) => Promise<T>
 ): Promise<T> {
   return db.transaction(async tx => {
-    await tx.execute(
-      sql`select set_config('app.tenant', ${tenantOf(scope.organizationId)}, true),
-                 set_config('app.user_id', ${scope.userId ?? ''}, true)`
-    )
+    await enterTenant(tx, scope)
     return work(tx)
   })
 }
