@@ -88,6 +88,7 @@ const CROSS_TENANT_FUNCTIONS = [
   'expire_failing_subscriptions(integer)',
   'forget_email(text, timestamp with time zone)',
   'forget_holder(uuid)',
+  'forget_idle_accounts()',
   'forget_owner(uuid)',
   'forget_seen_events(integer)',
   'holders_of(text[])'

@@ -27,4 +27,4 @@ A malformed event, or one refused because its app did not publish it, goes to `t
 
 ## Scaling
 
-Every replica consumes the queue and runs a delivery worker. A delivery is leased for 2 minutes, so a replica that dies mid-delivery leaves it to another one, and a deploy loses no retry. Each replica sweeps the old dedupe rows and the failing subscriptions once a minute.
+Every replica consumes the queue and runs a delivery worker. A delivery is leased for 2 minutes, so a replica that dies mid-delivery leaves it to another one, and a deploy loses no retry. Each replica sweeps the old dedupe rows, the failing subscriptions and the emails of the people who have no subscription left once a minute.
