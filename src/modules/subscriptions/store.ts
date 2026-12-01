@@ -1,11 +1,14 @@
 import { and, count, desc, eq, sql } from 'drizzle-orm'
 import { inTenant, type Db } from '../../infra/db.ts'
 import { subscriptions } from '../../infra/schema.ts'
+import { confirmHolder } from '../directory/directory.ts'
 import { encryptSecret, newSecret } from './secrets.ts'
 
 export interface Caller {
   userId: string
   organizationId: string | null
+  // The email the SSO names them by, when their token gives it.
+  email: string | null
   clientId: string
 }
 
@@ -85,6 +88,16 @@ export function subscriptionStore(
           })
           .returning(view)
         if (created === undefined) throw new Error('insert returned no row')
+        // Events may name the owner by email: the SSO just told which one is
+        // theirs. Without it, only events that carry their uuid reach them.
+        if (caller.email !== null) {
+          await confirmHolder(tx, {
+            email: caller.email,
+            uuid: caller.userId,
+            organizationId: caller.organizationId,
+            since: created.createdAt
+          })
+        }
         return { ok: true, subscription: created, secret } as const
       }),
 

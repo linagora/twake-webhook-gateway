@@ -46,6 +46,8 @@ A client only sees the subscriptions it created: a second consumer cannot list o
 
 `owner` is the uuid of the person the token belongs to: it tells a subscriber which events are about them, such as an assignment to them.
 
+An event may name a person by their email instead of their `uuid`. The gateway learns the email of a person from the `email` of userinfo when they create a subscription, and every subscription of theirs then receives the events that name them by it. A person who only created subscriptions with tokens without `email` only receives the events that carry their `uuid`. After a change of email, create a subscription again.
+
 A subscription is active at once, and does not expire. It ends when its owner deletes it, its URL answers `410`, its deliveries have failed for 7 days, or its owner or their organization is deleted.
 
 ### `GET /subscriptions`
@@ -87,6 +89,8 @@ Twake-Delivery-Id: 01a207df-0930-7aaa-8c1e-5d0b6a3f2e10
   }
 }
 ```
+
+`subject` is what the event is about, as its app wrote it: an id or a path of ids, such as `calendars/<id>/<id>/<name>.ics`. The gateway does not check it, so it is the one field where an app could put something else. It is left out when the event has none, or one longer than 1024 characters. `twakeactorid` is the `uuid` of the actor, also when the event named them by email: the gateway puts no email in a delivery.
 
 The object keeps the `id`, `kind` and `type` of each object it points to, never their other fields. So does `data` for the other things the event is about, such as `assignee` in `com.twake.tasks.task.assigned.v1`: `"assignee": { "id": "<uuid>" }`. The `recipients` and the other fields of `data`, such as `changes`, are left out.
 

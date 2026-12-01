@@ -27,3 +27,26 @@ export const taskAssigned = {
     ]
   }
 }
+
+export const OWNER_EMAIL = 'bob@acme.example.com'
+export const DELEGATE_EMAIL = 'alice@acme.example.com'
+
+// As the Twake Calendar side service publishes it
+// (docs/configuration/twake-activity.md of twake-calendar-side-service): the
+// people are emails, and there is no organization.
+export const calendarEventCreated = {
+  specversion: '1.0',
+  id: '5b1f0c2e-8d3a-3c4e-9a51-2f6e7d8c9b10',
+  source: 'twake://calendar',
+  type: 'com.twake.calendar.event.created.v1',
+  time: '2026-11-30T12:00:00Z',
+  subject:
+    'calendars/64b0f1e2a1b2c3d4e5f60718/64b0f1e2a1b2c3d4e5f60718/3e5a.ics',
+  twakeactor: DELEGATE_EMAIL,
+  twakedomain: 'acme.example.com',
+  twakeresourceowner: OWNER_EMAIL,
+  data: {
+    path: 'calendars/64b0f1e2a1b2c3d4e5f60718/64b0f1e2a1b2c3d4e5f60718/3e5a.ics',
+    calendar: 'calendars/64b0f1e2a1b2c3d4e5f60718/64b0f1e2a1b2c3d4e5f60718'
+  }
+}

@@ -14,6 +14,7 @@ import { sweep } from './modules/deliveries/janitor.ts'
 import { addressCheck } from './modules/deliveries/network.ts'
 import { httpsPost } from './modules/deliveries/transport.ts'
 import { deliveryWorker } from './modules/deliveries/worker.ts'
+import { accountDirectory } from './modules/directory/directory.ts'
 import { activityHandler } from './modules/ingest/activity.ts'
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.ts'
 import { subscriptionStore } from './modules/subscriptions/store.ts'
@@ -108,15 +109,17 @@ registerMetrics(metrics, {
 })
 await metrics.listen({ host: config.HTTP_HOST, port: config.METRICS_PORT })
 
+const directory = accountDirectory(db)
 const sources = configuredSources(config, {
   activity: activityHandler({
     db,
     publishers: config.PUBLISHERS,
+    directory,
     wake: () => {
       worker.wake()
     }
   }),
-  account: accountHandler({ db, logger })
+  account: accountHandler({ db, directory, logger })
 })
 const client = await startConsumer(config, logger, consumer, sources)
 worker.start()

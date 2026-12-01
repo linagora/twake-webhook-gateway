@@ -10,9 +10,16 @@ const cloudEvent = z.looseObject({
   source: key,
   type: key,
   time: z.iso.datetime({ offset: true }).optional(),
+  // What the event is about, as its app wrote it. One the gateway cannot
+  // forward is left out of the delivery, not refused.
+  subject: z.unknown().optional(),
   // A B2C user has no organization.
   twakeorg: key.optional(),
   twakeactorid: key.optional(),
+  // Emails, read only for a person the event gives no uuid of. Anything else
+  // than a string is ignored, not refused.
+  twakeactor: z.unknown().optional(),
+  twakeresourceowner: z.unknown().optional(),
   data: z
     .looseObject({
       object: z
@@ -40,20 +47,57 @@ export function parseCloudEvent(
     : { ok: false, error: z.prettifyError(result.error) }
 }
 
-const recipient = z.looseObject({ uuid: z.uuid() })
+const recipient = z.looseObject({
+  uuid: z.unknown().optional(),
+  email: z.unknown().optional()
+})
 
-/** The people an event is about: its actor, then its listed recipients. */
-export function audienceOf(event: CloudEvent): string[] {
-  const people = new Set<string>()
-  if (event.twakeactorid !== undefined) {
-    const actor = z.uuid().safeParse(event.twakeactorid)
-    if (actor.success) people.add(actor.data.toLowerCase())
-  }
+const uuidOf = (value: unknown) => {
+  const parsed = z.uuid().safeParse(value)
+  return parsed.success ? parsed.data.toLowerCase() : undefined
+}
+
+const emailOf = (value: unknown) => {
+  const parsed = z.email().max(255).safeParse(value)
+  return parsed.success ? parsed.data.toLowerCase() : undefined
+}
+
+/**
+ * The people an event is about: its actor, the owner of what changed, and its
+ * listed recipients. A person is named by their uuid. An app that does not
+ * know it names them by email, which the directory then resolves.
+ */
+export interface Audience {
+  uuids: string[]
+  emails: string[]
+  // The actor's email, when the event gives no uuid of them.
+  actorEmail?: string
+}
+
+export function audienceOf(event: CloudEvent): Audience {
+  const uuids = new Set<string>()
+  const emails = new Set<string>()
+  const actor = uuidOf(event.twakeactorid)
+  const actorEmail =
+    event.twakeactorid === undefined ? emailOf(event.twakeactor) : undefined
+  if (actor !== undefined) uuids.add(actor)
+  if (actorEmail !== undefined) emails.add(actorEmail)
+  const owner = emailOf(event.twakeresourceowner)
+  if (owner !== undefined) emails.add(owner)
   for (const candidate of event.data?.recipients ?? []) {
     const parsed = recipient.safeParse(candidate)
-    if (parsed.success) people.add(parsed.data.uuid.toLowerCase())
+    if (!parsed.success) continue
+    const uuid = uuidOf(parsed.data.uuid)
+    const named = parsed.data.uuid !== undefined && parsed.data.uuid !== null
+    const email = named ? undefined : emailOf(parsed.data.email)
+    if (uuid !== undefined) uuids.add(uuid)
+    if (email !== undefined) emails.add(email)
   }
-  return [...people]
+  return {
+    uuids: [...uuids],
+    emails: [...emails],
+    ...(actorEmail !== undefined && { actorEmail })
+  }
 }
 
 const reference = z.looseObject({
@@ -91,6 +135,16 @@ function referencesIn(record: Record<string, unknown>, skipped: Set<string>) {
   )
 }
 
+const MAX_SUBJECT = 1024
+
+// The subject is forwarded as the app wrote it, such as the path of a calendar
+// event: the gateway cannot tell an id from a word, so the apps are trusted to
+// name the object by ids there (ADR 075).
+const subjectOf = (value: unknown) =>
+  typeof value === 'string' && value !== '' && value.length <= MAX_SUBJECT
+    ? value
+    : undefined
+
 const OBJECT_SKIPPED = new Set(['type', 'id', 'container'])
 // The recipients are matched against subscriptions, never forwarded.
 const DATA_SKIPPED = new Set(['object', 'container', 'recipients'])
@@ -99,8 +153,11 @@ const DATA_SKIPPED = new Set(['object', 'container', 'recipients'])
 // the app's permissions decide what it reads. No title, name or email. The
 // object keeps the ids of what it sits in, such as a task's board, which the
 // subscriber may need to read it, and the data the ids of the other things the
-// event is about, such as the person a task is assigned to.
-export function deliveryBody(event: CloudEvent): string {
+// event is about, such as the person a task is assigned to. `actorId` is the
+// uuid the directory resolved for an actor the event names by email. The
+// subject is the one field forwarded as the app wrote it.
+export function deliveryBody(event: CloudEvent, actorId?: string): string {
+  const subject = subjectOf(event.subject)
   const object = event.data?.object
   const container = event.data?.container ?? object?.container
   const containerIds = idsOf(container)
@@ -121,9 +178,10 @@ export function deliveryBody(event: CloudEvent): string {
     type: event.type,
     source: event.source,
     ...(event.time !== undefined && { time: event.time }),
+    ...(subject !== undefined && { subject }),
     ...(event.twakeorg !== undefined && { twakeorg: event.twakeorg }),
-    ...(event.twakeactorid !== undefined && {
-      twakeactorid: event.twakeactorid
+    ...((event.twakeactorid ?? actorId) !== undefined && {
+      twakeactorid: event.twakeactorid ?? actorId
     }),
     data
   })
