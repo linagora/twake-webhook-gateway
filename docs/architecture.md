@@ -27,6 +27,7 @@ The service connects as a role that owns no table, so row level security binds i
 - `claim_deliveries(lease_seconds, max_rows)`: leases the due deliveries of every tenant, so that no other replica takes them before the lease ends.
 - `expire_failing_subscriptions(failure_days)`: ends the subscriptions whose deliveries failed for that many days.
 - `forget_owner(uuid)`: ends every subscription of a deleted person.
+- `forget_idle_accounts()`: forgets the emails of the people who have no subscription left.
 - `forget_seen_events(window_hours)`: drops the old dedupe rows.
 
 The `accounts` table has no tenant, since the organization of an email is what the gateway looks up. So the service has no right on it at all, and reaches it through four more of these functions:
@@ -46,7 +47,10 @@ Subscriptions are matched on the `uuid` of their owner only. An app that does no
 
 The gateway learns who holds an email from the SSO, when a person creates a subscription: their token's userinfo gives their `uuid`, their organization and their `email`. They hold that email since then, and any other email the gateway knew them by is forgotten. The email is learnt for the person, not for one subscription: every subscription of theirs then receives the events that name them by it. A token without `email` still creates the subscription. A person whose email the gateway never learnt only receives the events that carry their `uuid`.
 
-So the gateway only knows the email of a person who created a subscription. It forgets the email when its holder is deleted, see [Accounts](#accounts).
+So the gateway only knows the email of a person who has a subscription, which is all it needs. It forgets an email:
+
+- when its holder is deleted, see [Accounts](#accounts);
+- within a minute of the end of the last subscription of its holder, whatever ended it.
 
 When the email of a person changes without their account being deleted, the gateway keeps the old one until they create a subscription again.
 

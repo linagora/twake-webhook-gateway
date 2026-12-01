@@ -500,6 +500,33 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
       expect(await owner`select * from accounts`).toHaveLength(0)
     })
 
+    it('forgets the email of a person who has no subscription left', async () => {
+      const { subscription } = await subscribe(caller({ email: OWNER_EMAIL }))
+      await subscribe(caller({ email: OWNER_EMAIL }))
+      const none = { expiredSubscriptions: 0, forgottenAccounts: 0 }
+      expect(await sweep(db, { failureDays: 7 })).toEqual(none)
+
+      // One subscription is left: the email is still needed.
+      await store().delete(caller(), subscription.id)
+      expect(await sweep(db, { failureDays: 7 })).toEqual(none)
+      expect(await owner`select holder from accounts`).toEqual([
+        { holder: ASSIGNEE }
+      ])
+
+      await owner`delete from subscriptions`
+      // Someone who is creating a subscription is left to the next sweep.
+      await owner.begin(async creating => {
+        await creating`
+        select pg_advisory_xact_lock(hashtextextended(${ASSIGNEE}, 0))`
+        expect(await sweep(db, { failureDays: 7 })).toEqual(none)
+      })
+      expect(await sweep(db, { failureDays: 7 })).toEqual({
+        expiredSubscriptions: 0,
+        forgottenAccounts: 1
+      })
+      expect(await owner`select * from accounts`).toHaveLength(0)
+    })
+
     it('reads no email of an event that names an organization of another', async () => {
       await subscribe(caller({ organizationId: 'other-org' }), [CALENDAR_TYPE])
       await subscribe(caller({ email: OWNER_EMAIL }), [CALENDAR_TYPE])
@@ -521,7 +548,8 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
       insert into seen_events (source, id, seen_at)
       values ('twake://tasks', 'old', now() - interval '25 hours')`
       expect(await sweep(db, { failureDays: 7 })).toEqual({
-        expiredSubscriptions: 1
+        expiredSubscriptions: 1,
+        forgottenAccounts: 0
       })
       expect(await owner`select * from subscriptions`).toHaveLength(1)
       expect(await owner`select * from seen_events`).toHaveLength(0)
