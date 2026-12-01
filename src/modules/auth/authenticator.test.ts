@@ -5,6 +5,7 @@ import type { Identity } from './oidc.ts'
 const identity: Identity = {
   userId: '6f1c1b5e-0000-4000-8000-000000000001',
   organizationId: 'acme123',
+  email: 'alice@acme.example.com',
   clientId: 'n8n',
   expiresAt: new Date(Date.now() + 3_600_000)
 }

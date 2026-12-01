@@ -13,6 +13,7 @@ import {
   deliveryWorker,
   type DeliveryResult
 } from './modules/deliveries/worker.ts'
+import { accountDirectory } from './modules/directory/directory.ts'
 import { activityHandler } from './modules/ingest/activity.ts'
 import {
   parsePrefix,
@@ -22,17 +23,26 @@ import {
   subscriptionStore,
   type Caller
 } from './modules/subscriptions/store.ts'
-import { ACTOR, ASSIGNEE, taskAssigned } from './testing/fixtures.ts'
+import {
+  ACTOR,
+  ASSIGNEE,
+  calendarEventCreated,
+  DELEGATE_EMAIL,
+  OWNER_EMAIL,
+  taskAssigned
+} from './testing/fixtures.ts'
 import { freshDatabase, TEST_DATABASE_URL } from './testing/postgres.ts'
 
 const KEY = randomBytes(32)
 const URL_PREFIX = parsePrefix('https://n8n.example.com/webhook/') as UrlPrefix
 const TYPE = 'com.twake.tasks.task.assigned.v1'
+const CALENDAR_TYPE = 'com.twake.calendar.event.created.v1'
 const OTHER = '6f1c1b5e-0000-4000-8000-000000000003'
 
 const caller = (overrides: Partial<Caller> = {}): Caller => ({
   userId: ASSIGNEE,
   organizationId: 'acme123',
+  email: null,
   clientId: 'n8n',
   ...overrides
 })
@@ -42,6 +52,14 @@ const event = (overrides: object = {}) => ({
   id: crypto.randomUUID(),
   ...overrides
 })
+
+const calendarEvent = (overrides: object = {}) => ({
+  ...calendarEventCreated,
+  id: crypto.randomUUID(),
+  ...overrides
+})
+
+const now = () => new Date().toISOString()
 
 describe.skipIf(TEST_DATABASE_URL === undefined)(
   'the gateway on Postgres',
@@ -60,11 +78,19 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
     const ingest = () =>
       activityHandler({
         db,
-        publishers: { tasks: { source: 'twake://tasks' } },
+        publishers: {
+          tasks: { source: 'twake://tasks' },
+          calendar: { source: 'twake://calendar' }
+        },
+        directory: accountDirectory(db),
         wake: () => undefined
       })
     const accounts = () =>
-      accountHandler({ db, logger: { warn: () => undefined } })
+      accountHandler({
+        db,
+        directory: accountDirectory(db),
+        logger: { warn: () => undefined }
+      })
     const post: Post = (url, headers, body) => {
       calls.push({ url: url.href, headers, body })
       return Promise.resolve(answer)
@@ -107,7 +133,7 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
     })
 
     beforeEach(async () => {
-      await owner`truncate subscriptions, deliveries, seen_events, disabled_members`
+      await owner`truncate subscriptions, deliveries, seen_events, disabled_members, accounts`
       calls = []
       answer = { status: 200 }
       prefixes = [URL_PREFIX]
@@ -118,6 +144,25 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
       const warnings: object[] = []
       await assertRowLevelSecurity(client, { warn: w => warnings.push(w) })
       expect(warnings).toEqual([])
+    })
+
+    it('cannot list the emails as the role that serves', async () => {
+      await subscribe(caller({ email: OWNER_EMAIL }))
+      expect(await owner`select email from accounts`).toEqual([
+        { email: OWNER_EMAIL }
+      ])
+      for (const attempt of [
+        client`select * from accounts`,
+        client`delete from accounts`,
+        client`insert into accounts (email, holder, since)
+               values ('eve@acme.example.com', ${OTHER}, now())`
+      ]) {
+        await expect(attempt).rejects.toThrow(/permission denied/)
+      }
+      // It can only ask who holds an email it already knows.
+      expect(
+        await client`select holder from holders_of(${[OWNER_EMAIL]})`
+      ).toEqual([{ holder: ASSIGNEE }])
     })
 
     it('sees no row of another tenant, nor one without a tenant set', async () => {
@@ -269,12 +314,201 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
       const owning = createDb(database.ownerUrl, { log: console })
       await accountHandler({
         db: owning.db,
+        directory: accountDirectory(owning.db),
         logger: { warn: () => undefined }
       })('domain.organization.deleted', { organizationId: 'acme123' })
       await owning.sql.end()
       expect(await owner`select org_id from subscriptions`).toEqual([
         { org_id: 'other' }
       ])
+    })
+
+    it('delivers an event that names people by email to who holds it', async () => {
+      // No one is known to hold these emails yet.
+      await subscribe(caller({ userId: OTHER }), [CALENDAR_TYPE])
+      expect(await ingest()(calendarEvent({ time: now() }))).toBe('unmatched')
+
+      const ownerSubscription = await subscribe(
+        caller({ email: OWNER_EMAIL }),
+        [CALENDAR_TYPE]
+      )
+      const delegate = await subscribe(
+        caller({ userId: ACTOR, organizationId: null, email: DELEGATE_EMAIL }),
+        [CALENDAR_TYPE]
+      )
+      const published = calendarEvent({ time: now() })
+
+      expect(await ingest()(published)).toBe('queued')
+      expect(await ingest()(published)).toBe('duplicate')
+      expect(await worker().runOnce()).toBe(2)
+
+      // The owner, in their organization, and the delegate, a B2C user.
+      expect(calls.map(call => call.url).sort()).toEqual(
+        [ownerSubscription.subscription.url, delegate.subscription.url].sort()
+      )
+      expect(JSON.parse(calls[0]?.body ?? '')).toEqual({
+        specversion: '1.0',
+        id: published.id,
+        type: CALENDAR_TYPE,
+        source: 'twake://calendar',
+        time: published.time,
+        subject: published.subject,
+        twakeactorid: ACTOR,
+        data: {}
+      })
+    })
+
+    it('learns the email of a person when they subscribe', async () => {
+      const bob = await subscribe(caller({ email: OWNER_EMAIL }), [
+        CALENDAR_TYPE
+      ])
+      // Events from before the SSO told whose email it is are not theirs.
+      expect(
+        await ingest()(calendarEvent({ time: '2026-01-01T00:00:00Z' }))
+      ).toBe('unmatched')
+      // The time of an event may be rounded down to the second.
+      const second = new Date(Math.floor(Date.now() / 1000) * 1000)
+      expect(
+        await ingest()(calendarEvent({ time: second.toISOString() }))
+      ).toBe('queued')
+      await worker().runOnce()
+      expect(calls.map(call => call.url)).toEqual([bob.subscription.url])
+
+      // Subscribing again keeps the date they were first known to hold it.
+      const [first] = await owner`select since from accounts`
+      await subscribe(caller({ email: OWNER_EMAIL }), [CALENDAR_TYPE])
+      expect(await owner`select since from accounts`).toEqual([first])
+
+      // The SSO now names them by another email: the old one stops leading
+      // to them, and leads to whoever subscribes with it next.
+      await subscribe(caller({ email: 'robert@acme.example.com' }), [
+        CALENDAR_TYPE
+      ])
+      expect(await owner`select email, holder from accounts`).toEqual([
+        { email: 'robert@acme.example.com', holder: ASSIGNEE }
+      ])
+      expect(await ingest()(calendarEvent({ time: now() }))).toBe('unmatched')
+      const next = await subscribe(
+        caller({ userId: OTHER, email: OWNER_EMAIL }),
+        [CALENDAR_TYPE]
+      )
+      calls = []
+      expect(await ingest()(calendarEvent({ time: now() }))).toBe('queued')
+      await worker().runOnce()
+      expect(calls.map(call => call.url)).toEqual([next.subscription.url])
+    })
+
+    it('follows an email given to someone else', async () => {
+      const previous = await subscribe(caller({ email: OWNER_EMAIL }), [
+        CALENDAR_TYPE
+      ])
+      await owner`update accounts set since = '2026-01-01T00:00:00Z'`
+      const next = await subscribe(
+        caller({ userId: OTHER, email: OWNER_EMAIL }),
+        [CALENDAR_TYPE]
+      )
+
+      expect(await ingest()(calendarEvent({ time: now() }))).toBe('queued')
+      await worker().runOnce()
+      expect(calls.map(call => call.url)).toEqual([next.subscription.url])
+      expect(calls.map(call => call.url)).not.toContain(
+        previous.subscription.url
+      )
+
+      // An event from before the email changed hands is about neither of
+      // them for the gateway.
+      expect(
+        await ingest()(calendarEvent({ time: '2026-10-01T00:00:00Z' }))
+      ).toBe('unmatched')
+    })
+
+    it('forgets the email of a deleted person', async () => {
+      await subscribe(caller({ email: OWNER_EMAIL }), [CALENDAR_TYPE])
+      const deletedAt = now()
+      await accounts()('domain.user.deleted', {
+        uuid: ASSIGNEE,
+        internalEmail: OWNER_EMAIL,
+        deletedAt
+      })
+      expect(await owner`select * from accounts`).toHaveLength(0)
+      expect(await ingest()(calendarEvent({ time: now() }))).toBe('unmatched')
+
+      // A replay of that deletion, after the email was given again, leaves
+      // its new holder alone.
+      await subscribe(caller({ userId: OTHER, email: OWNER_EMAIL }), [
+        CALENDAR_TYPE
+      ])
+      await owner`update accounts set since = now() + interval '1 hour'`
+      await accounts()('domain.user.deleted', {
+        internalEmail: OWNER_EMAIL,
+        deletedAt
+      })
+      expect(await owner`select holder from accounts`).toEqual([
+        { holder: OTHER }
+      ])
+
+      // A deletion that names the account by its email only forgets it.
+      await accounts()('user.deleted', {
+        internalEmail: OWNER_EMAIL,
+        deletedAt: new Date(Date.now() + 2 * 3_600_000).toISOString()
+      })
+      expect(await owner`select * from accounts`).toHaveLength(0)
+    })
+
+    it('leaves an email to its holder when someone else is deleted', async () => {
+      await subscribe(caller({ userId: OTHER, email: OWNER_EMAIL }))
+      await accounts()('domain.user.deleted', {
+        uuid: ASSIGNEE,
+        internalEmail: OWNER_EMAIL
+      })
+      expect(await owner`select holder from accounts`).toEqual([
+        { holder: OTHER }
+      ])
+    })
+
+    it('ends the subscriptions of a deleted person whose emails it fails to forget', async () => {
+      await subscribe(caller({ email: OWNER_EMAIL }))
+      await owner`alter function forget_holder(uuid) rename to forget_holder_away`
+      const failure = await accounts()('user.deleted', {
+        uuid: ASSIGNEE
+      }).catch((error: unknown) => error)
+      await owner`alter function forget_holder_away(uuid) rename to forget_holder`
+      expect(failure).toBeInstanceOf(Error)
+      expect(await owner`select * from subscriptions`).toHaveLength(0)
+    })
+
+    it('tells no email when a query on the emails fails', async () => {
+      await owner`alter table accounts rename to accounts_away`
+      const failure = await ingest()(calendarEvent({ time: now() })).catch(
+        (error: unknown) => error
+      )
+      await owner`alter table accounts_away rename to accounts`
+      expect(failure).toBeInstanceOf(Error)
+      const { message, stack, cause } = failure as Error
+      expect([message, stack ?? '', String(cause)].join(' ')).not.toContain('@')
+      expect(JSON.stringify(failure)).not.toContain('@')
+    })
+
+    it('ends the subscriptions of a deleted person whose email or date it cannot read', async () => {
+      await subscribe(caller({ email: OWNER_EMAIL }))
+      await accounts()('domain.user.deleted', {
+        uuid: ASSIGNEE,
+        internalEmail: 'bob@intranet',
+        deletedAt: 'yesterday'
+      })
+      expect(await owner`select * from subscriptions`).toHaveLength(0)
+      expect(await owner`select * from accounts`).toHaveLength(0)
+    })
+
+    it('reads no email of an event that names an organization of another', async () => {
+      await subscribe(caller({ organizationId: 'other-org' }), [CALENDAR_TYPE])
+      await subscribe(caller({ email: OWNER_EMAIL }), [CALENDAR_TYPE])
+      expect(
+        await ingest()(calendarEvent({ time: now(), twakeorg: 'other-org' }))
+      ).toBe('unmatched')
+      expect(
+        await ingest()(calendarEvent({ time: now(), twakeorg: 'acme123' }))
+      ).toBe('queued')
     })
 
     it('ends subscriptions failing for 7 days and forgets old events', async () => {

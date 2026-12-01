@@ -84,9 +84,13 @@ export async function assertRowLevelSecurity(
 
 const CROSS_TENANT_FUNCTIONS = [
   'claim_deliveries(integer, integer)',
+  'confirm_holder(text, uuid, text, timestamp with time zone)',
   'expire_failing_subscriptions(integer)',
+  'forget_email(text, timestamp with time zone)',
+  'forget_holder(uuid)',
   'forget_owner(uuid)',
-  'forget_seen_events(integer)'
+  'forget_seen_events(integer)',
+  'holders_of(text[])'
 ]
 
 // Granted again on every start, so the tables a migration adds are covered.
@@ -96,7 +100,12 @@ async function grantServing(client: postgres.Sql, role: string) {
   if (session?.user === role) return
   const to = client(role)
   await client`grant usage on schema public to ${to}`
-  await client`grant select, insert, update, delete on all tables in schema public to ${to}`
+  await client.begin(async tx => {
+    await tx`grant select, insert, update, delete on all tables in schema public to ${tx(role)}`
+    // Reached through its functions only, so that the serving role can ask
+    // who holds an email it knows and cannot list the others.
+    await tx`revoke all on table accounts from ${tx(role)}`
+  })
   for (const fn of CROSS_TENANT_FUNCTIONS) {
     await client.unsafe(`grant execute on function ${fn} to "${role}"`)
   }

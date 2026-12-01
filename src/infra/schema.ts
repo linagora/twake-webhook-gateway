@@ -119,6 +119,25 @@ export const deliveries = pgTable.withRLS(
   ]
 )
 
+// Who holds an email today, as the SSO told it when they subscribed: an event
+// that names a person by email is matched to the subscriptions of that holder.
+// It has no tenant, since the organization of an email is what is looked up.
+// The role that serves has no right on it and goes through functions, so the
+// service never queries this table itself.
+export const accounts = pgTable(
+  'accounts',
+  {
+    // Lower case.
+    email: text().primaryKey(),
+    holder: uuid().notNull(),
+    orgId: text('org_id'),
+    // Since when the holder is known to have the email: an older event is
+    // about whoever held it before.
+    since: timestamptz('since').notNull()
+  },
+  table => [index('accounts_holder').on(table.holder)]
+)
+
 // One row per event seen, for 24 hours: a redelivered event is not delivered
 // twice. It holds no content, so it has no tenant.
 export const seenEvents = pgTable(

@@ -52,6 +52,7 @@ Environment variables. The service refuses to start on an invalid value and name
 - The gateway has its own confidential client, used to introspect tokens only.
 - The SSO adds the gateway's client id to the audiences of the tokens of each consumer, such as the `n8n` client.
 - The consumer's userinfo must carry `uuid` and, for a member of an organization, `org_id`.
+- It should carry `email` too: without it, a person receives no event from the apps that name people by email, such as Mail, Calendar and Contacts.
 
 ## Database
 

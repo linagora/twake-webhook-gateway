@@ -7,6 +7,7 @@ import {
   disabledMembers,
   subscriptions
 } from '../../infra/schema.ts'
+import type { AccountDirectory } from '../directory/directory.ts'
 
 // The keys the gateway binds for cleanup (ADR 059). It never forwards them.
 export const ACCOUNT_KEYS = {
@@ -21,7 +22,18 @@ export const ACCOUNT_KEYS = {
 
 export type AccountOutcome = 'applied' | 'skipped'
 
-const userDeleted = z.looseObject({ uuid: z.uuid().optional() })
+// Only the uuid is checked: an email or a date the gateway cannot read must
+// not keep a deletion from ending the subscriptions.
+const userDeleted = z.looseObject({
+  uuid: z.uuid().optional(),
+  internalEmail: z.unknown().optional(),
+  deletedAt: z.unknown().optional()
+})
+
+const dateOf = (value: unknown) => {
+  const time = typeof value === 'string' ? Date.parse(value) : Number.NaN
+  return Number.isNaN(time) ? null : new Date(time)
+}
 
 const organizationDeleted = z.looseObject({
   organizationId: z.string().min(1)
@@ -45,24 +57,37 @@ function parse<T>(schema: z.ZodType<T>, body: unknown, key: string): T {
 
 export function accountHandler(deps: {
   db: Db
+  directory: AccountDirectory
   logger: { warn(object: object, message: string): void }
 }) {
-  const { db } = deps
+  const { db, directory } = deps
   return async (routingKey: string, body: unknown): Promise<AccountOutcome> => {
     switch (routingKey) {
       case 'user.deleted':
       case 'domain.user.deleted': {
-        const { uuid } = parse(userDeleted, body, routingKey)
+        const { uuid, internalEmail, deletedAt } = parse(
+          userDeleted,
+          body,
+          routingKey
+        )
         // A replayed deletion names the account by its uid only; its first
-        // announcement already ended the subscriptions.
+        // announcement already ended the subscriptions. Their email no longer
+        // names them. With a uuid, the email is left alone: it may be held by
+        // someone else today, and theirs are forgotten below.
         if (uuid === undefined) {
+          if (typeof internalEmail === 'string') {
+            await directory.forgetEmail(internalEmail, dateOf(deletedAt))
+          }
           deps.logger.warn(
             { routingKey },
             'a deleted account carries no uuid: nothing to end'
           )
           return 'skipped'
         }
+        // The subscriptions first: failing to forget the emails must not keep
+        // them alive.
         await db.execute(sql`select forget_owner(${uuid.toLowerCase()})`)
+        await directory.forgetPerson(uuid)
         return 'applied'
       }
       case 'domain.organization.deleted': {

@@ -8,13 +8,15 @@ import {
   type CloudEvent
 } from '../../events/envelope.ts'
 import { RejectedEventError } from '../../events/errors.ts'
-import { inTenant, tenantOf, type Db } from '../../infra/db.ts'
+import { enterTenant, tenantOf, type Db, type Tx } from '../../infra/db.ts'
 import {
   deliveries,
   disabledMembers,
   seenEvents,
   subscriptions
 } from '../../infra/schema.ts'
+import type { Directory } from '../directory/directory.ts'
+import { resolveAudience } from './audience.ts'
 
 export type IngestOutcome = 'queued' | 'unmatched' | 'duplicate' | 'ignored'
 
@@ -42,9 +44,42 @@ export function checkPublisher(
   return 'ok'
 }
 
+// The subscriptions of these people to this type, in one organization, whose
+// owner is not a disabled member.
+function matching(
+  tx: Tx,
+  type: string,
+  organizationId: string | null,
+  owners: string[]
+) {
+  return tx
+    .select({ id: subscriptions.id, owner: subscriptions.owner })
+    .from(subscriptions)
+    .where(
+      and(
+        eq(subscriptions.tenant, tenantOf(organizationId)),
+        inArray(subscriptions.owner, owners),
+        sql`${type} = any(${subscriptions.types})`,
+        notExists(
+          tx
+            .select({ one: sql`1` })
+            .from(disabledMembers)
+            .where(
+              and(
+                eq(disabledMembers.orgId, subscriptions.orgId),
+                eq(disabledMembers.owner, subscriptions.owner)
+              )
+            )
+        )
+      )
+    )
+}
+
 export function activityHandler(deps: {
   db: Db
   publishers: Publishers
+  // Who holds the emails of the people an event gives no uuid of.
+  directory: Directory
   // Tells the delivery worker that deliveries are waiting.
   wake: () => void
 }) {
@@ -57,32 +92,23 @@ export function activityHandler(deps: {
     if (checkPublisher(event, deps.publishers) === 'unknown_app') {
       return 'ignored'
     }
-    const audience = audienceOf(event)
-    if (audience.length === 0) return 'unmatched'
-    const organizationId = event.twakeorg ?? null
+    const named = audienceOf(event)
+    const { byOrganization, actorId } = resolveAudience(
+      event,
+      named,
+      await deps.directory.holdersOf(named.emails)
+    )
+    if (byOrganization.size === 0) return 'unmatched'
 
-    return inTenant(deps.db, { organizationId }, async tx => {
-      const matched = await tx
-        .select({ id: subscriptions.id, owner: subscriptions.owner })
-        .from(subscriptions)
-        .where(
-          and(
-            eq(subscriptions.tenant, tenantOf(organizationId)),
-            inArray(subscriptions.owner, audience),
-            sql`${event.type} = any(${subscriptions.types})`,
-            notExists(
-              tx
-                .select({ one: sql`1` })
-                .from(disabledMembers)
-                .where(
-                  and(
-                    eq(disabledMembers.orgId, subscriptions.orgId),
-                    eq(disabledMembers.owner, subscriptions.owner)
-                  )
-                )
-            )
-          )
-        )
+    // One transaction, which moves from one organization to the next: people
+    // named by email may be in several.
+    return deps.db.transaction(async tx => {
+      const matched = []
+      for (const [organizationId, owners] of byOrganization) {
+        await enterTenant(tx, { organizationId })
+        const found = await matching(tx, event.type, organizationId, owners)
+        if (found.length > 0) matched.push({ organizationId, found })
+      }
       if (matched.length === 0) return 'unmatched'
       // Written with the deliveries, so a redelivered event is either fully
       // queued already or not at all.
@@ -92,16 +118,19 @@ export function activityHandler(deps: {
         .onConflictDoNothing()
         .returning({ id: seenEvents.id })
       if (seen.length === 0) return 'duplicate'
-      const payload = deliveryBody(event)
-      await tx.insert(deliveries).values(
-        matched.map(subscription => ({
-          subscriptionId: subscription.id,
-          orgId: organizationId,
-          owner: subscription.owner,
-          eventId: event.id,
-          body: payload
-        }))
-      )
+      const payload = deliveryBody(event, actorId)
+      for (const { organizationId, found } of matched) {
+        await enterTenant(tx, { organizationId })
+        await tx.insert(deliveries).values(
+          found.map(subscription => ({
+            subscriptionId: subscription.id,
+            orgId: organizationId,
+            owner: subscription.owner,
+            eventId: event.id,
+            body: payload
+          }))
+        )
+      }
       afterCommit(tx, deps.wake)
       return 'queued'
     })

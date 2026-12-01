@@ -56,6 +56,7 @@ async function callerOf(
   return {
     userId: identity.userId,
     organizationId: identity.organizationId,
+    email: identity.email,
     clientId: identity.clientId
   }
 }
