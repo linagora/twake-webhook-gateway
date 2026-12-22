@@ -30,6 +30,7 @@ TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres npm test
 - [API](docs/api.md): the subscription routes, and what a delivery carries and how to check it.
 - [Configuration](docs/configuration.md): the environment variables.
 - [Operations](docs/operations.md): probes, metrics, the dead letter queue.
+- [Deployment](docs/deployment.md): releasing an image, what the gateway needs, the Helm chart.
 
 ## What this first version leaves out
 
