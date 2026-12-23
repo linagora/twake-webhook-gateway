@@ -23,12 +23,12 @@ export type IngestOutcome = 'queued' | 'unmatched' | 'duplicate' | 'ignored'
 const APP_OF_TYPE = /^com\.twake\.([a-z][a-z0-9-]*)\./
 
 // An app may only publish its own events: the type names the app, and the
-// source must be that app's. The AMQP user-id, which the broker checks against
-// the user that published, is not read yet: @linagora/rabbitmq-client does not
-// pass it on.
+// source must be that app's. So must the AMQP user-id, which the broker checks
+// against the user that published, for an app whose broker user is configured.
 export function checkPublisher(
   event: CloudEvent,
-  publishers: Publishers
+  publishers: Publishers,
+  userId?: string
 ): 'ok' | 'unknown_app' {
   const app = APP_OF_TYPE.exec(event.type)?.[1]
   const publisher =
@@ -39,6 +39,11 @@ export function checkPublisher(
   if (event.source !== publisher.source) {
     throw new RejectedEventError(
       `the source of ${event.type} is not ${publisher.source}`
+    )
+  }
+  if (publisher.user !== undefined && userId !== publisher.user) {
+    throw new RejectedEventError(
+      `${event.type} was not published by ${publisher.user}`
     )
   }
   return 'ok'
@@ -83,13 +88,13 @@ export function activityHandler(deps: {
   // Tells the delivery worker that deliveries are waiting.
   wake: () => void
 }) {
-  return async (body: unknown): Promise<IngestOutcome> => {
+  return async (body: unknown, userId?: string): Promise<IngestOutcome> => {
     const parsed = parseCloudEvent(body)
     if (!parsed.ok) {
       throw new RejectedEventError(`malformed event: ${parsed.error}`)
     }
     const event = parsed.event
-    if (checkPublisher(event, deps.publishers) === 'unknown_app') {
+    if (checkPublisher(event, deps.publishers, userId) === 'unknown_app') {
       return 'ignored'
     }
     const named = audienceOf(event)

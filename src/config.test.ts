@@ -34,13 +34,20 @@ describe('loadConfig', () => {
     })
   })
 
-  it('refuses a broker user, which it cannot check yet', () => {
+  it('reads the broker user of an app', () => {
+    const config = loadConfig({
+      ...base,
+      PUBLISHERS: '{"tasks":{"source":"twake://tasks","user":"twake-tasks"}}'
+    })
+    expect(config.PUBLISHERS).toEqual({
+      tasks: { source: 'twake://tasks', user: 'twake-tasks' }
+    })
     expect(() =>
       loadConfig({
         ...base,
-        PUBLISHERS: '{"tasks":{"source":"twake://tasks","user":"twake-tasks"}}'
+        PUBLISHERS: '{"tasks":{"source":"twake://tasks","user":""}}'
       })
-    ).toThrow(/not supported yet/)
+    ).toThrow(/PUBLISHERS/)
   })
 
   it('refuses an http prefix', () => {

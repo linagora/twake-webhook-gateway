@@ -27,7 +27,7 @@ export function configuredSources(
       exchange: config.AMQP_EXCHANGE,
       routingKeys: ['#'],
       passive: true,
-      handle: body => handlers.activity(body)
+      handle: (body, properties) => handlers.activity(body, properties.userId)
     },
     ...(config.AUTH_EXCHANGE === undefined
       ? []

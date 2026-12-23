@@ -28,7 +28,7 @@ tag, never `latest`.
 - **Secrets:** `AMQP_URL`, `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `OIDC_CLIENT_SECRET` and
   `SECRET_ENCRYPTION_KEY`. Generate the key once and keep it: a new key makes every subscription
   undeliverable.
-- **The apps:** each app in `PUBLISHERS` publishes its CloudEvents to `activity` with its `source`.
+- **The apps:** each app in `PUBLISHERS` publishes its CloudEvents to `activity` with its `source`, and with its broker user as the AMQP `user-id` when `PUBLISHERS` names that user.
 - **The consumers:** they reach the gateway's API on its service, and the gateway reaches their webhook URLs,
   which `ALLOWED_URL_PREFIXES` lists. The gateway needs no ingress when its consumers run in the same cluster.
 
