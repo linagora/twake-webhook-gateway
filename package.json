@@ -18,7 +18,7 @@
     "start": "node --import ./dist/instrument.js dist/main.js"
   },
   "dependencies": {
-    "@linagora/rabbitmq-client": "^0.7.2",
+    "@linagora/rabbitmq-client": "^0.8.0",
     "@linagora/twake-node-server": "^1.0.1",
     "@sentry/node": "^11.16.0",
     "drizzle-orm": "^1.0.0-rc.4",
