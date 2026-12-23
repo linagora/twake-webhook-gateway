@@ -34,7 +34,6 @@ TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres npm test
 
 ## What this first version leaves out
 
-- The AMQP `user-id` check: `@linagora/rabbitmq-client` does not pass the property on yet, and Twake Tasks does not set it. An app is trusted on its `source` alone, the gateway warns about it at start, and refuses a broker `user` in `PUBLISHERS`.
 - The operator routes (list, pause and delete by owner, organization or URL prefix) and the screen of a person's subscriptions in twake-sessions.
 - The subscription secrets are encrypted with one key from the environment, which OpenBao can inject. There is no key rotation yet.
 - No limit on refused tokens per address, as twake-tasks has.

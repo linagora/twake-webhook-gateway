@@ -32,22 +32,17 @@ const list = z.string().transform(value =>
 
 export const appName = z.string().regex(/^[a-z][a-z0-9-]*$/)
 
-// For example {"tasks":{"source":"twake://tasks"}}: the apps whose events are
-// forwarded, and the CloudEvent `source` each one publishes with.
+// For example {"tasks":{"source":"twake://tasks","user":"twake-tasks"}}: the
+// apps whose events are forwarded, the CloudEvent `source` each one publishes
+// with, and the broker user it publishes as. Without a user, an app is trusted
+// on its source alone.
 const publishers = json.pipe(
   z
     .record(
       appName,
       z.strictObject({
         source: z.string().min(1),
-        // Refused rather than ignored: the gateway cannot check it yet, and an
-        // operator setting it would believe it does.
-        user: z
-          .never({
-            error:
-              'is not supported yet: @linagora/rabbitmq-client does not pass the AMQP user-id on'
-          })
-          .optional()
+        user: z.string().min(1).optional()
       })
     )
     .refine(apps => Object.keys(apps).length > 0, 'needs at least one app')

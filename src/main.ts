@@ -31,10 +31,15 @@ const lifecycle = handleSignals({
   deadlineMs: SHUTDOWN_DEADLINE_MS
 })
 
-logger.warn(
-  { apps: Object.keys(config.PUBLISHERS) },
-  'the AMQP user-id is not checked yet: the events of these apps are trusted on their source alone'
-)
+const unchecked = Object.entries(config.PUBLISHERS)
+  .filter(([, publisher]) => publisher.user === undefined)
+  .map(([app]) => app)
+if (unchecked.length > 0) {
+  logger.warn(
+    { apps: unchecked },
+    'no broker user is set for these apps: their events are trusted on their source alone'
+  )
+}
 
 if (config.MIGRATE_ON_START) {
   // postgres.js resolves the user as it would to connect, PGUSER included,

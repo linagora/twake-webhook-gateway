@@ -7,7 +7,7 @@ Environment variables. The service refuses to start on an invalid value and name
 | Variable                | Example                                                                  |
 | ----------------------- | ------------------------------------------------------------------------ |
 | `AMQP_URL`              | `amqp://twake-webhook-gateway:…@rabbitmq:5672`                           |
-| `PUBLISHERS`            | `{"tasks":{"source":"twake://tasks"}}`                                   |
+| `PUBLISHERS`            | `{"tasks":{"source":"twake://tasks","user":"twake-tasks"}}`              |
 | `DATABASE_URL`          | `postgres://twake_webhook_gateway:…@postgres/twake_webhook_gateway`      |
 | `OIDC_ISSUER`           | `https://sso.example.com/`                                               |
 | `OIDC_CLIENT_ID`        | `twake-webhook-gateway`                                                  |
@@ -15,7 +15,7 @@ Environment variables. The service refuses to start on an invalid value and name
 | `ALLOWED_URL_PREFIXES`  | `https://n8n.example.com/webhook/ https://n8n.example.com/webhook-test/` |
 | `SECRET_ENCRYPTION_KEY` | 32 random bytes in base64: `openssl rand -base64 32`                     |
 
-- `PUBLISHERS` lists the apps whose events are forwarded, and the `source` each publishes with. The AMQP `user-id` is not checked yet, so an app is trusted on its source alone, and a broker `user` is refused.
+- `PUBLISHERS` lists the apps whose events are forwarded, the `source` each publishes with, and the broker `user` it publishes as. The broker checks the AMQP `user-id` of a message against the user that published it, so with a `user` the gateway refuses the events of that app that carry another `user-id`, or none. Set it once the app sets the `user-id` and has a broker user of its own. Without a `user`, the app is trusted on its source alone, and the gateway warns about it at start.
 - A prefix in `ALLOWED_URL_PREFIXES` is `https`, a host and a path ending with `/`, separated by spaces or commas. The host and port compare exactly, the path as a prefix.
 - `SECRET_ENCRYPTION_KEY` encrypts the subscription secrets. Losing it makes every subscription undeliverable.
 
