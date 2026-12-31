@@ -16,6 +16,7 @@ import { httpsPost } from './modules/deliveries/transport.ts'
 import { deliveryWorker } from './modules/deliveries/worker.ts'
 import { accountDirectory } from './modules/directory/directory.ts'
 import { activityHandler } from './modules/ingest/activity.ts'
+import { refusalWatch } from './modules/ingest/refusals.ts'
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.ts'
 import { subscriptionStore } from './modules/subscriptions/store.ts'
 import { configuredSources } from './sources.ts'
@@ -107,10 +108,12 @@ registerSubscriptionRoutes(server, {
 })
 await server.listen({ host: config.HTTP_HOST, port: config.HTTP_PORT })
 const metrics = createServer({ logger, isReady: () => Promise.resolve(true) })
+const refusals = refusalWatch({ logger })
 registerMetrics(metrics, {
   consumer,
   deliveries: delivered,
-  subscriptionsExpired: ended
+  subscriptionsExpired: ended,
+  refused: refusals.counts
 })
 await metrics.listen({ host: config.HTTP_HOST, port: config.METRICS_PORT })
 
@@ -122,7 +125,8 @@ const sources = configuredSources(config, {
     directory,
     wake: () => {
       worker.wake()
-    }
+    },
+    refusals
   }),
   account: accountHandler({ db, directory, logger })
 })

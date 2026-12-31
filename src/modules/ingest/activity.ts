@@ -1,6 +1,6 @@
 import { afterCommit } from '@linagora/twake-node-server/postgres'
 import { and, eq, inArray, notExists, sql } from 'drizzle-orm'
-import type { Publishers } from '../../config.ts'
+import { organizationUserOf, type Publishers } from '../../config.ts'
 import {
   audienceOf,
   deliveryBody,
@@ -17,6 +17,7 @@ import {
 } from '../../infra/schema.ts'
 import type { Directory } from '../directory/directory.ts'
 import { resolveAudience } from './audience.ts'
+import type { RefusalWatch } from './refusals.ts'
 
 export type IngestOutcome = 'queued' | 'unmatched' | 'duplicate' | 'ignored'
 
@@ -25,26 +26,52 @@ const APP_OF_TYPE = /^com\.twake\.([a-z][a-z0-9-]*)\./
 // An app may only publish its own events: the type names the app, and the
 // source must be that app's. So must the AMQP user-id, which the broker checks
 // against the user that published, for an app whose broker user is configured.
+function publisherOf(event: CloudEvent, publishers: Publishers) {
+  const app = APP_OF_TYPE.exec(event.type)?.[1]
+  return app === undefined || !Object.hasOwn(publishers, app)
+    ? undefined
+    : publishers[app]
+}
+
+// The broker user an event of a known app must come from and, for the types
+// published per organization, the one organization its audience may be in:
+// that of the event, or none (null).
+export function expectedPublisher(
+  event: CloudEvent,
+  publishers: Publishers
+): { user?: string; organization?: string | null } | undefined {
+  const publisher = publisherOf(event, publishers)
+  if (publisher === undefined) return undefined
+  const { organizations } = publisher
+  if (
+    organizations === undefined ||
+    !event.type.startsWith(organizations.types)
+  ) {
+    return publisher.user === undefined ? {} : { user: publisher.user }
+  }
+  return event.twakeorg === undefined
+    ? { user: organizations.userWithoutOrganization, organization: null }
+    : {
+        user: organizationUserOf(organizations.user, event.twakeorg),
+        organization: event.twakeorg
+      }
+}
+
 export function checkPublisher(
   event: CloudEvent,
   publishers: Publishers,
   userId?: string
 ): 'ok' | 'unknown_app' {
-  const app = APP_OF_TYPE.exec(event.type)?.[1]
-  const publisher =
-    app === undefined || !Object.hasOwn(publishers, app)
-      ? undefined
-      : publishers[app]
+  const publisher = publisherOf(event, publishers)
   if (publisher === undefined) return 'unknown_app'
   if (event.source !== publisher.source) {
     throw new RejectedEventError(
       `the source of ${event.type} is not ${publisher.source}`
     )
   }
-  if (publisher.user !== undefined && userId !== publisher.user) {
-    throw new RejectedEventError(
-      `${event.type} was not published by ${publisher.user}`
-    )
+  const user = expectedPublisher(event, publishers)?.user
+  if (user !== undefined && userId !== user) {
+    throw new RejectedEventError(`${event.type} was not published by ${user}`)
   }
   return 'ok'
 }
@@ -87,6 +114,7 @@ export function activityHandler(deps: {
   directory: Directory
   // Tells the delivery worker that deliveries are waiting.
   wake: () => void
+  refusals: RefusalWatch
 }) {
   return async (body: unknown, userId?: string): Promise<IngestOutcome> => {
     const parsed = parseCloudEvent(body)
@@ -94,14 +122,23 @@ export function activityHandler(deps: {
       throw new RejectedEventError(`malformed event: ${parsed.error}`)
     }
     const event = parsed.event
-    if (checkPublisher(event, deps.publishers, userId) === 'unknown_app') {
-      return 'ignored'
+    const app = APP_OF_TYPE.exec(event.type)?.[1] ?? ''
+    const expected = expectedPublisher(event, deps.publishers)
+    let checked
+    try {
+      checked = checkPublisher(event, deps.publishers, userId)
+    } catch (error) {
+      deps.refusals.refused(app, expected?.user)
+      throw error
     }
+    if (checked === 'unknown_app') return 'ignored'
+    deps.refusals.accepted(app, expected?.user)
     const named = audienceOf(event)
     const { byOrganization, actorId } = resolveAudience(
       event,
       named,
-      await deps.directory.holdersOf(named.emails)
+      await deps.directory.holdersOf(named.emails),
+      expected?.organization
     )
     if (byOrganization.size === 0) return 'unmatched'
 
