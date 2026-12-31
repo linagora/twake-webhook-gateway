@@ -32,20 +32,71 @@ const list = z.string().transform(value =>
 
 export const appName = z.string().regex(/^[a-z][a-z0-9-]*$/)
 
+export const ORGANIZATION = '{organization}'
+
+// The broker user of the events of one organization: the template with the
+// organization's id in place of {organization}.
+export const organizationUserOf = (template: string, organizationId: string) =>
+  template.replace(ORGANIZATION, () => organizationId)
+
+const isOrganizationUser = (template: string, user: string) => {
+  const [before = '', after = ''] = template.split(ORGANIZATION)
+  return (
+    user.length > before.length + after.length &&
+    user.startsWith(before) &&
+    user.endsWith(after)
+  )
+}
+
+// The types of an app that one service per organization publishes, each as
+// the broker user of its organization.
+const organizations = z.strictObject({
+  types: z.string().regex(/^com\.twake\.[a-z0-9.-]+\.$/),
+  user: z
+    .string()
+    .refine(
+      template => template.split(ORGANIZATION).length === 2,
+      `must hold ${ORGANIZATION} once`
+    ),
+  userWithoutOrganization: z.string().min(1)
+})
+
 // For example {"tasks":{"source":"twake://tasks","user":"twake-tasks"}}: the
 // apps whose events are forwarded, the CloudEvent `source` each one publishes
 // with, and the broker user it publishes as. Without a user, an app is trusted
-// on its source alone.
+// on its source alone. With `organizations`, its types are published by the
+// user of the event's organization, or `userWithoutOrganization` for an event
+// without one, and its other types by `user` alone.
 const publishers = json.pipe(
   z
     .record(
       appName,
-      z.strictObject({
-        source: z.string().min(1),
-        user: z.string().min(1).optional()
-      })
+      z
+        .strictObject({
+          source: z.string().min(1),
+          user: z.string().min(1).optional(),
+          organizations: organizations.optional()
+        })
+        .refine(
+          ({ user, organizations }) =>
+            organizations === undefined ||
+            (user !== undefined &&
+              ![user, organizations.userWithoutOrganization].some(name =>
+                isOrganizationUser(organizations.user, name)
+              )),
+          'organizations needs a user, and users that no organization can have'
+        )
     )
     .refine(apps => Object.keys(apps).length > 0, 'needs at least one app')
+    .refine(
+      apps =>
+        Object.entries(apps).every(
+          ([app, { organizations }]) =>
+            organizations === undefined ||
+            organizations.types.startsWith(`com.twake.${app}.`)
+        ),
+      'organizations.types must be types of its app'
+    )
 )
 
 export type Publishers = z.infer<typeof publishers>

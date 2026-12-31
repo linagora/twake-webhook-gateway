@@ -15,6 +15,7 @@ import {
 } from './modules/deliveries/worker.ts'
 import { accountDirectory } from './modules/directory/directory.ts'
 import { activityHandler } from './modules/ingest/activity.ts'
+import { refusalWatch } from './modules/ingest/refusals.ts'
 import {
   parsePrefix,
   type UrlPrefix
@@ -83,7 +84,8 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
           calendar: { source: 'twake://calendar' }
         },
         directory: accountDirectory(db),
-        wake: () => undefined
+        wake: () => undefined,
+        refusals: refusalWatch({ logger: { error: () => undefined } })
       })
     const accounts = () =>
       accountHandler({
@@ -536,6 +538,48 @@ describe.skipIf(TEST_DATABASE_URL === undefined)(
       expect(
         await ingest()(calendarEvent({ time: now(), twakeorg: 'acme123' }))
       ).toBe('queued')
+    })
+
+    it('keeps the people of an organization out of a message published without one', async () => {
+      const CHAT_TYPE = 'com.twake.chat.message.created.v1'
+      const refusals = refusalWatch({ logger: { error: () => undefined } })
+      const chatIngest = activityHandler({
+        db,
+        publishers: {
+          chat: {
+            source: 'twake://chat',
+            user: 'twake-workplace',
+            organizations: {
+              types: 'com.twake.chat.message.',
+              user: 'twake-chat-org-{organization}',
+              userWithoutOrganization: 'twake-chat'
+            }
+          }
+        },
+        directory: accountDirectory(db),
+        wake: () => undefined,
+        refusals
+      })
+      await subscribe(caller({ email: OWNER_EMAIL }), [CHAT_TYPE])
+      const message = (overrides: object = {}) =>
+        calendarEvent({
+          type: CHAT_TYPE,
+          source: 'twake://chat',
+          time: now(),
+          ...overrides
+        })
+
+      expect(await chatIngest(message(), 'twake-chat')).toBe('unmatched')
+      expect(
+        await chatIngest(
+          message({ twakeorg: 'acme123' }),
+          'twake-chat-org-acme123'
+        )
+      ).toBe('queued')
+      await expect(
+        chatIngest(message({ twakeorg: 'acme123' }), 'twake-chat')
+      ).rejects.toThrow(RejectedEventError)
+      expect(refusals.counts.values).toEqual(new Map([['chat', 1]]))
     })
 
     it('ends subscriptions failing for 7 days and forgets old events', async () => {

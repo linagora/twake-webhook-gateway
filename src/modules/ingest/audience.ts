@@ -27,31 +27,28 @@ function heldAt(holder: Holder, time: string | undefined): boolean {
  * today, in their own organization, and is left out when:
  * - no one holds the email;
  * - they got it after the event;
- * - the event names an organization that is not theirs.
+ * - the event names an organization that is not theirs;
+ * - `organization` is given (null for none) and is not theirs.
  */
 export function resolveAudience(
   event: Pick<CloudEvent, 'time' | 'twakeorg'>,
   audience: Audience,
-  holders: ReadonlyMap<string, Holder>
+  holders: ReadonlyMap<string, Holder>,
+  organization?: string | null
 ): ResolvedAudience {
   const people = new Map<string | null, Set<string>>()
   const add = (organizationId: string | null, uuid: string) => {
     const group = people.get(organizationId) ?? new Set()
     people.set(organizationId, group.add(uuid))
   }
-  const eventOrganization = event.twakeorg ?? null
-  for (const uuid of audience.uuids) add(eventOrganization, uuid)
+  const only = organization !== undefined ? organization : event.twakeorg
+  for (const uuid of audience.uuids) add(only ?? null, uuid)
 
   let actorId: string | undefined
   for (const email of audience.emails) {
     const holder = holders.get(email)
     if (holder === undefined || !heldAt(holder, event.time)) continue
-    if (
-      event.twakeorg !== undefined &&
-      holder.organizationId !== event.twakeorg
-    ) {
-      continue
-    }
+    if (only !== undefined && holder.organizationId !== only) continue
     add(holder.organizationId, holder.uuid)
     if (email === audience.actorEmail) actorId = holder.uuid
   }

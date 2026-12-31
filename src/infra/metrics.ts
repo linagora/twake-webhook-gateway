@@ -34,6 +34,7 @@ export function registerMetrics(
     consumer: ConsumerStats
     deliveries: Counter
     subscriptionsExpired: Counter
+    refused: Counter
   }
 ): void {
   app.get('/metrics', (_request, reply) =>
@@ -58,6 +59,12 @@ export function registerMetrics(
             'Subscriptions ended by the gateway, by reason.',
             'reason',
             deps.subscriptionsExpired.values
+          ),
+          ...lines(
+            'twake_webhook_gateway_events_refused_total',
+            'Events refused for their source or broker user, by app.',
+            'app',
+            deps.refused.values
           ),
           ''
         ].join('\n')

@@ -50,6 +50,55 @@ describe('loadConfig', () => {
     ).toThrow(/PUBLISHERS/)
   })
 
+  it('reads the broker user of the events of each organization', () => {
+    const chat = (publisher: object) =>
+      loadConfig({
+        ...base,
+        PUBLISHERS: JSON.stringify({
+          chat: { source: 'twake://chat', ...publisher }
+        })
+      }).PUBLISHERS.chat
+    const organizations = (changes: object = {}) => ({
+      types: 'com.twake.chat.message.',
+      user: 'twake-chat-org-{organization}',
+      userWithoutOrganization: 'twake-chat',
+      ...changes
+    })
+    expect(
+      chat({ user: 'twake-workplace', organizations: organizations() })
+    ).toEqual({
+      source: 'twake://chat',
+      user: 'twake-workplace',
+      organizations: organizations()
+    })
+    for (const wrong of [
+      // The app's other types need their user
+      { organizations: organizations() },
+      { user: 'x', organizations: organizations({ user: 'twake-chat-org' }) },
+      {
+        user: 'x',
+        organizations: organizations({ user: '{organization}-{organization}' })
+      },
+      { user: 'x', organizations: organizations({ types: 'com.twake.chat' }) },
+      // The types of another app
+      { user: 'x', organizations: organizations({ types: 'com.twake.mail.' }) },
+      // An organization's user would be one of the others
+      { user: 'twake-chat-org-b2c', organizations: organizations() },
+      {
+        user: 'x',
+        organizations: organizations({
+          userWithoutOrganization: 'twake-chat-org-b2c'
+        })
+      }
+    ]) {
+      expect(() => chat(wrong)).toThrow(/PUBLISHERS/)
+    }
+    // No organization has an empty id
+    expect(
+      chat({ user: 'twake-chat-org-', organizations: organizations() })
+    ).toMatchObject({ user: 'twake-chat-org-' })
+  })
+
   it('refuses an http prefix', () => {
     expect(() =>
       loadConfig({ ...base, ALLOWED_URL_PREFIXES: 'http://n8n.example.com/' })

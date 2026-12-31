@@ -53,6 +53,26 @@ describe('resolveAudience', () => {
     })
   })
 
+  it('keeps everyone in the organization it is given, null for none', () => {
+    const holders = new Map([
+      [ALICE, holder({ uuid: ACTOR, organizationId: null })],
+      [BOB, holder()]
+    ])
+    const named = audience({ emails: [ALICE, BOB], uuids: [ASSIGNEE] })
+
+    expect(
+      resolveAudience({ time: TIME }, named, holders, null).byOrganization
+    ).toEqual(new Map([[null, [ASSIGNEE, ACTOR]]]))
+    expect(
+      resolveAudience(
+        { time: TIME, twakeorg: 'acme123' },
+        audience({ emails: [ALICE, BOB] }),
+        holders,
+        'acme123'
+      ).byOrganization
+    ).toEqual(new Map([['acme123', [ASSIGNEE]]]))
+  })
+
   it('leaves out an email no one holds', () => {
     expect(
       resolveAudience({ time: TIME }, audience({ emails: [BOB] }), new Map())
